@@ -1,0 +1,12 @@
+.git
+.github
+.venv
+__pycache__
+*.pyc
+data
+tests
+docs
+README.md
+docker-compose.yml
+docker-compose.portainer.yml
+portainer-stack-image.yml

@@ -1,0 +1,24 @@
+# Portainer stack that runs a prebuilt image. Use it with Stacks > Add stack > Web editor
+# (paste this file). The image can come from a registry or from a tarball imported in
+# Portainer (Images > Import). Settings below can be set in the stack's "Environment variables".
+services:
+  garagelog:
+    image: ${GARAGELOG_IMAGE:-garagelog:latest}   # e.g. ghcr.io/<owner>/garagelog:latest
+    container_name: garagelog
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-8000}:8000"
+    volumes:
+      - garagelog-data:/data      # database, manuals and photos (survives updates)
+      # To use a host folder instead, replace the line above with an absolute path
+      # that already exists on the server, for example:  - /srv/garagelog/data:/data
+    environment:
+      DISTANCE_UNIT: ${DISTANCE_UNIT:-mi}
+      VOLUME_UNIT: ${VOLUME_UNIT:-gal}
+      CURRENCY_SYMBOL: ${CURRENCY_SYMBOL:-$}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-500}
+      NTFY_URL: ${NTFY_URL:-}
+      NOTIFY_INTERVAL_HOURS: ${NOTIFY_INTERVAL_HOURS:-24}
+
+volumes:
+  garagelog-data:

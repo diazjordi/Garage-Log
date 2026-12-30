@@ -1,0 +1,20 @@
+services:
+  garagelog:
+    build: .
+    image: garagelog:latest
+    container_name: garagelog
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data          # database, manuals and photos; back this folder up
+    # Optional hardening: run as a non-root user. Create ./data first and make sure
+    # that user owns it (for example: mkdir data && sudo chown 1000:1000 data).
+    # user: "1000:1000"
+    environment:
+      DISTANCE_UNIT: mi       # mi or km (label only)
+      VOLUME_UNIT: gal        # gal or L (label only)
+      CURRENCY_SYMBOL: "$"
+      MAX_UPLOAD_MB: 500
+      # NTFY_URL: https://ntfy.example.com/garage   # enable push notifications for due items
+      # NOTIFY_INTERVAL_HOURS: 24

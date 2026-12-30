@@ -1,0 +1,23 @@
+# Portainer stack that builds the image from this repository.
+# Use it with Stacks > Add stack > Repository, with "Compose path" set to
+# docker-compose.portainer.yml. Portainer clones the repo and builds the Dockerfile.
+services:
+  garagelog:
+    build: .
+    image: garagelog:latest
+    container_name: garagelog
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-8000}:8000"
+    volumes:
+      - garagelog-data:/data      # database, manuals and photos (survives updates)
+    environment:
+      DISTANCE_UNIT: ${DISTANCE_UNIT:-mi}
+      VOLUME_UNIT: ${VOLUME_UNIT:-gal}
+      CURRENCY_SYMBOL: ${CURRENCY_SYMBOL:-$}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-500}
+      NTFY_URL: ${NTFY_URL:-}
+      NOTIFY_INTERVAL_HOURS: ${NOTIFY_INTERVAL_HOURS:-24}
+
+volumes:
+  garagelog-data:
