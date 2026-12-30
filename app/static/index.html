@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GarageLog</title>
+<style>
+:root{--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--muted:#6b6b66;--line:#dcdcd6;--accent:#c2410c;--ok:#15803d;--warn:#b45309;--bad:#b91c1c;--mark:#fde68a}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#212120;--text:#ecece8;--muted:#9a9a93;--line:#34342f;--accent:#fb923c;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--mark:#713f12}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.layout{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:100vh}
+aside{background:var(--card);border-right:1px solid var(--line);padding:1rem .75rem;position:sticky;top:0;height:100vh;overflow-y:auto}
+aside h1{font-size:1.15rem;margin:0 0 1rem .5rem;color:var(--accent)}
+nav{display:flex;flex-direction:column;gap:.15rem}
+nav a{display:block;padding:.45rem .7rem;border-radius:6px;color:var(--muted);text-decoration:none}
+nav a:hover{background:var(--bg);color:var(--text)}
+nav a.on{background:var(--bg);color:var(--text);font-weight:600;box-shadow:inset 3px 0 0 var(--accent)}
+main{padding:1.25rem;max-width:1200px;width:100%}
+@media (max-width:760px){
+  .layout{grid-template-columns:1fr}
+  aside{position:static;height:auto;border-right:none;border-bottom:1px solid var(--line);padding:.6rem}
+  aside h1{margin:0 0 .4rem .3rem}
+  nav{flex-direction:row;flex-wrap:wrap}
+}
+h2{margin:.2rem 0 1rem}
+h3.sec{margin:1.5rem 0 .6rem}
+.bar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-bottom:.75rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:1rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem}
+.card h3{margin:0 0 .15rem}
+.card p{margin:.5rem 0}
+.row{display:flex;gap:.75rem;align-items:center;margin-bottom:.4rem}
+.muted{color:var(--muted);font-size:.9em}
+.badge{display:inline-block;padding:.05rem .5rem;border-radius:999px;font-size:.8em;border:1px solid currentColor}
+.ok{color:var(--ok)}.due_soon{color:var(--warn)}.overdue,.expired{color:var(--bad)}.unscheduled,.ended,.sold{color:var(--muted)}
+.av{width:34px;height:34px;border-radius:50%;object-fit:cover;display:inline-flex;align-items:center;justify-content:center;background:var(--line);color:var(--muted);font-weight:600;flex:none}
+.av.lg{width:52px;height:52px;font-size:1.2rem}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{padding:.45rem .6rem;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:.8em;text-transform:capitalize;color:var(--muted)}
+.scroll{overflow-x:auto}
+form.f{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:.6rem;margin-bottom:1rem;padding:1rem}
+label{display:flex;flex-direction:column;gap:.2rem;font-size:.8em;color:var(--muted);text-transform:capitalize}
+input,select,textarea,button{font:inherit;padding:.4rem .5rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+button{cursor:pointer;background:var(--card)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.link{border:none;background:none;color:var(--accent);padding:0 .3rem}
+a{color:var(--accent)}
+.err{color:var(--bad);margin:.5rem 0}
+.actions{white-space:nowrap}
+.sum{display:flex;flex-wrap:wrap;gap:1.5rem;margin-bottom:1rem}
+.sum b{font-size:1.05rem}
+.hit{padding:.5rem 0;border-bottom:1px solid var(--line)}
+mark{background:var(--mark);color:inherit;border-radius:2px}
+ul.up{list-style:none;margin:0;padding:0}
+ul.up li{padding:.3rem 0;border-bottom:1px solid var(--line)}
+ul.up li:last-child{border-bottom:none}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside><h1>GarageLog</h1><nav id="nav"></nav></aside>
+  <main id="main"></main>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const state = {
+  vf: "", pf: {cat: "", status: ""}, edit: null, veh: [], prj: [], catalog: {},
+  cfg: {distance_unit: "mi", volume_unit: "gal", currency: "$"},
+  opts: {vehicle_types: {}, vehicle_statuses: [], part_categories: [], part_statuses: [], expense_categories: [], frequencies: [], key_date_kinds: []},
+};
+
+async function api(path, opts = {}) {
+  const r = await fetch("/api/" + path, opts);
+  if (!r.ok) {
+    let m = r.statusText;
+    try { m = (await r.json()).detail || m; } catch (e) {}
+    throw new Error(typeof m === "string" ? m : JSON.stringify(m));
+  }
+  return r.status === 204 ? null : r.json();
+}
+const send = (method, path, body) => api(path, {method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+
+const V = {k: "vehicle_id", t: "vehicle", l: "vehicle"};
+const OPT = {blank: 1};   // optional vehicle link
+const RES = {
+  vehicles: {label: "Vehicles", noFilter: true, catalog: true,
+    fields: [{k: "name", req: 1}, {k: "type", t: "vtype"}, {k: "status", t: "select", o: () => state.opts.vehicle_statuses},
+      {k: "make", dl: "dl-make"}, {k: "model", dl: "dl-model"}, {k: "year", t: "number"}, {k: "vin"}, {k: "odometer", t: "number"},
+      {k: "purchase_price", t: "number"}, {k: "purchase_date", t: "date"}, {k: "purchase_odometer", t: "number"},
+      {k: "sale_price", t: "number"}, {k: "sale_date", t: "date"}, {k: "notes"}, {k: "attributes", t: "json"}],
+    cols: ["photo", "name", "type", "subtype", "make", "model", "year", "odometer", "status", "purchase_price"]},
+  service_entries: {label: "Service",
+    fields: [{...V, req: 1}, {k: "date", t: "date", req: 1}, {k: "odometer", t: "number"}, {k: "task", req: 1}, {k: "cost", t: "number"}, {k: "notes"}],
+    cols: ["date", "vehicle_id", "odometer", "task", "cost", "notes"]},
+  fuel_entries: {label: "Fuel",
+    fields: [{...V, req: 1}, {k: "date", t: "date", req: 1}, {k: "odometer", t: "number"}, {k: "volume", t: "number", req: 1}, {k: "cost", t: "number"}, {k: "full_tank", t: "checkbox"}],
+    cols: ["date", "vehicle_id", "odometer", "volume", "cost", "full_tank"]},
+  expenses: {label: "Expenses", summary: expensesSummary,
+    fields: [{...V}, {k: "date", t: "date", req: 1}, {k: "category", t: "select", o: () => state.opts.expense_categories, blank: 1},
+      {k: "description", req: 1}, {k: "amount", t: "number", req: 1}, {k: "notes"}],
+    cols: ["date", "vehicle_id", "category", "description", "amount", "notes"]},
+  recurring_costs: {label: "Recurring costs", badge: 1, summary: recurringSummary,
+    fields: [{...V}, {k: "name", req: 1}, {k: "category", t: "select", o: () => state.opts.expense_categories, blank: 1},
+      {k: "amount", t: "number", req: 1}, {k: "frequency", t: "select", o: () => state.opts.frequencies, dflt: "annual"},
+      {k: "interval_months", l: "every N months (custom)", t: "number"}, {k: "next_due_date", t: "date"}, {k: "end_date", t: "date"}, {k: "notes"}],
+    cols: ["name", "vehicle_id", "category", "amount", "frequency", "annual_cost", "next_due_date", "status"]},
+  key_dates: {label: "Key dates", badge: 1,
+    fields: [{...V, req: 1}, {k: "kind", t: "select", o: () => state.opts.key_date_kinds}, {k: "title", req: 1}, {k: "date", l: "expires / due", t: "date", req: 1, nd: 1}, {k: "notes"}],
+    cols: ["title", "vehicle_id", "kind", "date", "status", "notes"]},
+  reminders: {label: "Reminders", badge: 1,
+    fields: [{...V, req: 1}, {k: "task", req: 1}, {k: "interval_distance", t: "number"}, {k: "interval_days", t: "number"}, {k: "last_done_date", t: "date"}, {k: "last_done_odometer", t: "number"}],
+    cols: ["task", "vehicle_id", "interval_distance", "interval_days", "due_odometer", "due_date", "status"]},
+  projects: {label: "Projects",
+    fields: [{k: "name", req: 1}, {...V}, {k: "status", t: "select", o: ["planned", "in progress", "paused", "done"]}, {k: "notes"}],
+    cols: ["name", "vehicle_id", "status", "notes"]},
+  parts: {label: "Parts", parts: true, summary: partsSummary,
+    fields: [{k: "name", req: 1}, {k: "part_number"}, {k: "category", l: "intended use", t: "select", o: () => state.opts.part_categories, blank: 1},
+      {k: "project_id", t: "project", l: "project"}, {...V}, {k: "status", t: "select", o: () => state.opts.part_statuses},
+      {k: "quantity", t: "number"}, {k: "cost", l: "unit cost", t: "number"}, {k: "vendor"},
+      {k: "purchase_date", l: "purchased on", t: "date"}, {k: "expected_date", l: "expected / planned date", t: "date"},
+      {k: "supplier_url", l: "url", t: "text"}],
+    cols: ["name", "category", "vehicle_id", "project_id", "status", "quantity", "cost", "vendor", "expected_date", "purchase_date"]},
+  manuals: {label: "Manuals", upload: true,
+    fields: [{k: "title", req: 1}, {k: "category", t: "select", o: ["Owner's", "Service", "Parts catalog", "Wiring", "Other"]}, {...V}],
+    cols: ["title", "category", "vehicle_id", "filename", "text_status"]},
+};
+RES.manuals.fields[2] = {...V};
+const MONEY = new Set(["cost", "amount", "purchase_price", "sale_price", "annual_cost"]);
+
+const vname = v => v ? v.name + (v.status === "sold" ? " (sold)" : "") : "-";
+const money = v => state.cfg.currency + (Math.round((v || 0) * 100) / 100).toFixed(2);
+const num = v => (v == null ? "-" : Math.round(v * 100) / 100);
+const badge = s => `<span class="badge ${esc(s)}">${esc(String(s).replace("_", " "))}</span>`;
+const pretty = s => String(s).replace(/_/g, " ");
+
+function label(f) {
+  let t = (f.l || f.k).replace(/_/g, " ");
+  const u = state.cfg;
+  if (/odometer|distance/.test(f.k)) t += ` (${u.distance_unit})`;
+  if (f.k === "volume") t += ` (${u.volume_unit})`;
+  if (/(^|_)(cost|price|amount)$/.test(f.k)) t += ` (${u.currency})`;
+  return t;
+}
+
+function avatar(v, size = "") {
+  if (v.photo) return `<img class="av ${size}" alt="" src="/api/vehicles/${v.id}/photo?v=${encodeURIComponent(v.photo)}">`;
+  return `<span class="av ${size}">${esc((v.name || "?").trim().charAt(0).toUpperCase())}</span>`;
+}
+
+function input(f, val, row) {
+  const v = val ?? "", n = esc(f.k);
+  if (f.t === "vtype") {
+    const cur = row ? `${row.type}|${row.subtype ?? ""}` : "";
+    const groups = Object.entries(state.opts.vehicle_types).map(([t, subs]) =>
+      `<optgroup label="${esc(t[0].toUpperCase() + t.slice(1))}">${subs.map(s =>
+        `<option value="${esc(t)}|${esc(s)}"${cur === t + "|" + s ? " selected" : ""}>${esc(s)}</option>`).join("")}</optgroup>`).join("");
+    const legacy = row && !(state.opts.vehicle_types[row.type] || []).includes(row.subtype)
+      ? `<option value="${esc(cur)}" selected>${esc(row.type)} (old value - pick a new type)</option>` : "";
+    return `<select name="${n}">${legacy}${groups}</select>`;
+  }
+  if (f.t === "vehicle" || f.t === "project") {
+    const list = f.t === "vehicle" ? state.veh : state.prj;
+    const text = x => f.t === "vehicle" ? vname(x) : x.name;
+    return `<select name="${n}">${f.req ? "" : '<option value="">-</option>'}${list.map(x => `<option value="${x.id}"${x.id == v ? " selected" : ""}>${esc(text(x))}</option>`).join("")}</select>`;
+  }
+  if (f.t === "select") {
+    const opts = typeof f.o === "function" ? f.o() : f.o;
+    const cur = val === undefined && f.dflt ? f.dflt : v;
+    return `<select name="${n}">${f.blank ? '<option value="">-</option>' : ""}${opts.map(o => `<option value="${esc(o)}"${o === cur ? " selected" : ""}>${esc(pretty(o))}</option>`).join("")}</select>`;
+  }
+  if (f.t === "checkbox") return `<input type="checkbox" name="${n}"${val === undefined || val ? " checked" : ""}>`;
+  if (f.t === "json") return `<textarea name="${n}" rows="2" placeholder='{"chain": "525"}'>${esc(typeof v === "object" ? (Object.keys(v).length ? JSON.stringify(v) : "") : v)}</textarea>`;
+  const dflt = f.t === "date" && f.k === "date" && !f.nd && val === undefined ? new Date().toISOString().slice(0, 10) : v;
+  return `<input name="${n}" type="${f.t || "text"}" step="any" value="${esc(dflt)}"${f.req ? " required" : ""}${f.dl ? ` list="${f.dl}" autocomplete="off"` : ""}>`;
+}
+
+function payload(form, fields) {
+  const o = {};
+  for (const f of fields) {
+    const el = form.elements[f.k];
+    if (!el) continue;
+    if (f.t === "checkbox") { o[f.k] = el.checked ? 1 : 0; continue; }
+    if (f.t === "vtype") { const [t, s] = el.value.split("|"); o.type = t; o.subtype = s || null; continue; }
+    const v = el.value.trim();
+    if (v === "") { o[f.k] = f.t === "json" ? {} : null; continue; }
+    if (f.t === "number" || f.t === "vehicle" || f.t === "project") o[f.k] = Number(v);
+    else if (f.t === "json") o[f.k] = JSON.parse(v);
+    else if (f.k === "supplier_url") o[f.k] = /^https?:\/\//i.test(v) ? v : "https://" + v;
+    else o[f.k] = v;
+  }
+  return o;
+}
+
+const INDEX_TEXT = {indexed: r => `searchable (${r.page_count} pp)`, pending: () => "indexing...", no_text: () => "no text (scanned?)", skipped: () => "not searchable", failed: () => "indexing failed"};
+
+function cell(R, c, r) {
+  const v = r[c];
+  if (c === "photo") return avatar(r);
+  if (c === "vehicle_id") return v == null ? (R.label === "Recurring costs" ? "garage-wide" : "-") : esc(vname(state.veh.find(x => x.id === v)));
+  if (c === "project_id") return esc((state.prj.find(x => x.id === v) || {}).name || "-");
+  if (c === "full_tank") return v ? "full" : "partial";
+  if (c === "text_status") return v ? esc((INDEX_TEXT[v] || (() => v))(r)) : "-";
+  if (c === "status") return R.badge || v === "sold" ? badge(v) : esc(pretty(v));
+  if (c === "vendor" && R.parts) {
+    const link = r.supplier_url && /^https?:\/\//i.test(r.supplier_url);
+    const text = esc(r.vendor || (link ? "open link" : "-"));
+    return link ? `<a href="${esc(r.supplier_url)}" target="_blank" rel="noopener noreferrer">${text} &#8599;</a>` : text;
+  }
+  if (MONEY.has(c)) return v == null ? "-" : money(v);
+  return v == null || v === "" ? "-" : esc(v);
+}
+
+function sumCards(items) {
+  return `<div class="card sum">${items.map(([a, b]) => `<div><b>${a}</b><div class="muted">${esc(b)}</div></div>`).join("")}</div>`;
+}
+function partsSummary(rows) {
+  let bought = 0, planned = 0;
+  const cats = {};
+  for (const r of rows) {
+    const t = (r.cost || 0) * (r.quantity || 1);
+    if (["ordered", "on_hand", "installed"].includes(r.status)) bought += t;
+    else if (r.status === "planned") planned += t;
+    const c = r.category || "Uncategorized";
+    cats[c] = (cats[c] || 0) + t;
+  }
+  return sumCards([[money(bought), "purchased / ordered"], [money(planned), "planned"], ...Object.entries(cats).sort().map(([c, t]) => [money(t), c])]);
+}
+function expensesSummary(rows) {
+  const cats = {};
+  let total = 0;
+  for (const r of rows) { total += r.amount || 0; const c = r.category || "Uncategorized"; cats[c] = (cats[c] || 0) + (r.amount || 0); }
+  return sumCards([[money(total), "total shown"], ...Object.entries(cats).sort().map(([c, t]) => [money(t), c])]);
+}
+function recurringSummary(rows) {
+  const yearly = rows.filter(r => r.status !== "ended").reduce((a, r) => a + (r.annual_cost || 0), 0);
+  return sumCards([[money(yearly), "per year"], [money(yearly / 12), "per month"]]);
+}
+
+function wireCatalog(form) {
+  const typeSel = form.elements.type, make = form.elements.make;
+  if (!typeSel || !make) return;
+  const fill = (id, items) => { $("#" + id).innerHTML = items.map(i => `<option value="${esc(i)}">`).join(""); };
+  const refresh = () => {
+    const c = state.catalog[typeSel.value.split("|")[0]] || {};
+    const key = Object.keys(c).find(k => k.toLowerCase() === make.value.trim().toLowerCase());
+    fill("dl-make", Object.keys(c).sort());
+    fill("dl-model", key ? c[key] : []);
+  };
+  typeSel.onchange = refresh;
+  make.oninput = refresh;
+  refresh();
+}
+
+async function shrink(file, max = 512) {
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * s);
+  c.height = Math.round(bmp.height * s);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise(res => c.toBlob(res, "image/jpeg", 0.85));
+}
+
+async function uploadPhoto(id, file) {
+  const fd = new FormData();
+  fd.append("file", await shrink(file), "photo.jpg");
+  const r = await fetch(`/api/vehicles/${id}/photo`, {method: "POST", body: fd});
+  if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+}
+
+async function refs() {
+  [state.veh, state.prj] = await Promise.all([api("vehicles"), api("projects")]);
+}
+
+function upcomingDetail(i) {
+  if (i.kind === "payment") return `${money(i.amount)} ${i.status === "overdue" ? "was due" : "due"} ${i.due_date || ""}`;
+  if (i.kind === "date") return i.due_date;
+  const bits = [];
+  if (i.due_odometer != null) bits.push(`at ${num(i.due_odometer)} ${state.cfg.distance_unit}`);
+  if (i.due_date) bits.push(`by ${i.due_date}`);
+  return bits.join(" / ");
+}
+
+function vehicleCard(c) {
+  const v = c.vehicle, o = c.ownership, u = state.cfg, sold = v.status === "sold";
+  const per = x => x == null ? "-" : `${money(x)}/${u.distance_unit}`;
+  return `<div class="card">
+    <div class="row">${avatar(v, "lg")}<div><h3>${esc(v.name)} ${sold ? badge("sold") : ""}</h3>
+    <div class="muted">${esc([v.year, v.make, v.model].filter(Boolean).join(" ") || v.subtype || v.type)} &middot; ${num(v.odometer)} ${esc(u.distance_unit)}</div></div></div>
+    ${sold ? "" : `<p>${c.overdue ? `<span class="badge overdue">${c.overdue} overdue</span> ` : ""}${c.due_soon ? `<span class="badge due_soon">${c.due_soon} due soon</span>` : ""}${!c.overdue && !c.due_soon ? `<span class="badge ok">all clear</span>` : ""}</p>
+    ${c.reminders.map(r => `<div>${esc(r.task)} ${badge(r.status)}</div>`).join("")}`}
+    <p class="muted">Last 12 months: service ${money(c.service_12m)}, fuel ${money(c.fuel_12m)}, other ${money(c.expenses_12m)}<br>
+    Parts bought: ${money(c.parts_spend)} &middot; planned: ${money(c.parts_planned)}<br>
+    Fixed costs: ${money(c.annual_recurring)}/year<br>
+    Avg economy: ${c.avg_economy ? num(c.avg_economy) + " " + esc(u.distance_unit) + "/" + esc(u.volume_unit) : "-"} &middot; last service: ${esc(c.last_service || "-")}</p>
+    <p class="muted"><b>Cost of ownership</b><br>
+    Purchase ${o.purchase_price == null ? "-" : money(o.purchase_price)} + running ${money(o.running)} = ${money(o.total)}
+    ${sold ? `<br>Sold for ${v.sale_price == null ? "-" : money(v.sale_price)}: net cost ${money(o.net)}` : ""}
+    ${o.distance ? `<br>${per(o.cost_per_distance)} overall &middot; ${per(o.running_per_distance)} running (over ${num(o.distance)} ${esc(u.distance_unit)})` : ""}</p>
+  </div>`;
+}
+
+async function showDashboard() {
+  const d = await api("dashboard");
+  const active = d.vehicles.filter(c => c.vehicle.status !== "sold"), sold = d.vehicles.filter(c => c.vehicle.status === "sold");
+  $("#main").innerHTML = `<h2>Garage</h2>
+    <div class="grid" style="margin-bottom:1rem">
+      <div class="card"><h3>Recurring costs</h3><p><b>${money(d.garage.annual_recurring)}</b> per year<br><span class="muted">${money(d.garage.monthly_recurring)} per month, all vehicles and garage-wide</span></p></div>
+      <div class="card"><h3>Needs attention</h3>${d.upcoming.length ? `<ul class="up">${d.upcoming.map(i => `<li>${esc(i.vehicle || "Garage")}: ${esc(i.title)} ${badge(i.status)}<div class="muted">${esc(upcomingDetail(i))}</div></li>`).join("")}</ul>` : `<p class="muted">Nothing due. Nice.</p>`}</div>
+    </div>` +
+    (active.length ? `<div class="grid">${active.map(vehicleCard).join("")}</div>` : `<p>No active vehicles. <a href="#vehicles">Add one.</a></p>`) +
+    (sold.length ? `<h3 class="sec">Sold</h3><div class="grid">${sold.map(vehicleCard).join("")}</div>` : "");
+}
+
+async function showResource(name) {
+  const R = RES[name];
+  const q = !R.noFilter && state.vf ? "?vehicle_id=" + state.vf : "";
+  const rows = await api(name + q);
+  const ed = state.edit && state.edit.res === name ? rows.find(r => r.id === state.edit.id) || (await api(name + "/" + state.edit.id)) : null;
+  const view = R.parts ? rows.filter(r => (!state.pf.cat || r.category === state.pf.cat) && (!state.pf.status || r.status === state.pf.status)) : rows;
+  const fields = R.fields;
+  const sel = (id, all, items, cur, text = x => x) => `<select id="${id}"><option value="">${all}</option>${items.map(([v, t]) => `<option value="${esc(v)}"${String(v) === cur ? " selected" : ""}>${esc(text(t))}</option>`).join("")}</select>`;
+  const filters = (R.noFilter ? "" : sel("vf", "All vehicles", state.veh.map(v => [v.id, vname(v)]), state.vf)) +
+    (R.parts ? sel("pfc", "All uses", state.opts.part_categories.map(c => [c, c]), state.pf.cat) +
+      sel("pfs", "All statuses", state.opts.part_statuses.map(s => [s, s]), state.pf.status, pretty) : "");
+  const showFile = R.upload && !ed;
+  $("#main").innerHTML = `<h2>${esc(R.label)}</h2>
+    ${name === "manuals" ? `<form id="msearch" class="bar"><input type="search" id="mq" size="38" placeholder="Search inside manuals, e.g. rear axle torque"><button>Search</button></form><div id="mres"></div>` : ""}
+    <div class="bar">${filters}</div>
+    ${R.summary ? R.summary(view) : ""}
+    <details${ed || !rows.length ? " open" : ""}><summary>${ed ? "Edit entry" : "Add new"}</summary>
+    <form class="f card" id="form">
+      ${fields.map(f => `<label>${esc(label(f))}${input(f, ed ? ed[f.k] : undefined, ed)}</label>`).join("")}
+      ${showFile ? `<label>file (PDF and text files become searchable)<input type="file" name="file" required></label>` : ""}
+      ${name === "vehicles" ? `<label>photo (optional)<input type="file" name="photo" accept="image/*"></label>` : ""}
+      ${name === "vehicles" && ed && ed.photo ? `<div class="row">${avatar(ed, "lg")}<button type="button" id="rmphoto">Remove photo</button></div>` : ""}
+      <div><button class="primary">Save</button> ${ed ? `<button type="button" id="cancel">Cancel</button>` : ""}</div>
+      ${R.catalog ? `<datalist id="dl-make"></datalist><datalist id="dl-model"></datalist>` : ""}
+    </form><div class="err" id="err"></div></details>
+    <div class="scroll"><table><thead><tr>${R.cols.map(c => `<th>${c === "photo" ? "" : esc(c === "category" && R.parts ? "intended use" : c === "text_status" ? "search index" : c.replace(/_/g, " "))}</th>`).join("")}<th></th></tr></thead>
+    <tbody>${view.map(r => `<tr>${R.cols.map(c => `<td>${cell(R, c, r)}</td>`).join("")}<td class="actions">
+      ${name === "reminders" ? `<button class="link" data-act="done" data-id="${r.id}">Done</button>` : ""}
+      ${name === "recurring_costs" ? `<button class="link" data-act="pay" data-id="${r.id}">Mark paid</button>` : ""}
+      ${name === "manuals" ? `<a href="/api/manuals/${r.id}/file" target="_blank">Open</a>${r.text_status !== "skipped" && r.text_status !== "pending" ? `<button class="link" data-act="reindex" data-id="${r.id}">Reindex</button>` : ""}` : ""}
+      <button class="link" data-act="edit" data-id="${r.id}">Edit</button>
+      <button class="link" data-act="del" data-id="${r.id}">Delete</button></td></tr>`).join("") || `<tr><td colspan="${R.cols.length + 1}" class="muted">Nothing here yet.</td></tr>`}</tbody></table></div>`;
+
+  const bind = (id, fn) => { const el = $(id); if (el) el.onchange = fn; };
+  bind("#vf", e => { state.vf = e.target.value; route(); });
+  bind("#pfc", e => { state.pf.cat = e.target.value; route(); });
+  bind("#pfs", e => { state.pf.status = e.target.value; route(); });
+  const cancel = $("#cancel");
+  if (cancel) cancel.onclick = () => { state.edit = null; route(); };
+  const rm = $("#rmphoto");
+  if (rm) rm.onclick = async () => { try { await api(`vehicles/${ed.id}/photo`, {method: "DELETE"}); route(); } catch (err) { $("#err").textContent = err.message; } };
+  if (R.catalog) wireCatalog($("#form"));
+
+  if (name === "manuals") {
+    if (view.some(r => r.text_status === "pending")) setTimeout(() => { if (location.hash === "#manuals") route(); }, 3000);
+    $("#msearch").onsubmit = async e => {
+      e.preventDefault();
+      const q = $("#mq").value.trim();
+      if (!q) { $("#mres").innerHTML = ""; return; }
+      try {
+        const hits = await api("manuals/search?q=" + encodeURIComponent(q));
+        const hl = s => esc(s).replace(/\x01/g, "<mark>").replace(/\x02/g, "</mark>");
+        $("#mres").innerHTML = `<div class="card" style="margin-bottom:1rem">` + (hits.length ? hits.map(h =>
+          `<div class="hit"><a href="/api/manuals/${h.manual_id}/file#page=${h.page}" target="_blank">${esc(h.title)} &middot; page ${h.page}</a><div class="muted">${hl(h.snippet)}</div></div>`).join("")
+          : `<span class="muted">No matches. Only text-based PDFs and .txt files are searchable.</span>`) + `</div>`;
+      } catch (err) { $("#mres").innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+    };
+  }
+
+  $("#form").onsubmit = async e => {
+    e.preventDefault();
+    try {
+      if (showFile) {
+        const fd = new FormData(e.target);
+        for (const k of [...fd.keys()]) if (fd.get(k) === "" && k !== "file") fd.delete(k);
+        const r = await fetch("/api/manuals/upload", {method: "POST", body: fd});
+        if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+      } else {
+        const saved = ed ? await send("PUT", `${name}/${ed.id}`, payload(e.target, fields)) : await send("POST", name, payload(e.target, fields));
+        const photo = name === "vehicles" ? e.target.elements.photo.files[0] : null;
+        if (photo) {
+          try { await uploadPhoto(saved.id, photo); }
+          catch (err) { alert("Vehicle saved, but the photo upload failed: " + err.message); }
+        }
+      }
+      state.edit = null;
+      route();
+    } catch (err) { $("#err").textContent = err.message; }
+  };
+
+  $("#main").onclick = async e => {
+    const b = e.target.closest("button[data-act]");
+    if (!b) return;
+    const id = Number(b.dataset.id), row = rows.find(r => r.id === id);
+    try {
+      if (b.dataset.act === "edit") { state.edit = {res: name, id}; route(); }
+      if (b.dataset.act === "del" && confirm("Delete this entry?")) { await api(`${name}/${id}`, {method: "DELETE"}); route(); }
+      if (b.dataset.act === "reindex") { await send("POST", `manuals/${id}/reindex`); route(); }
+      if (b.dataset.act === "done") {
+        const v = state.veh.find(x => x.id === row.vehicle_id);
+        const odo = prompt(`Odometer at completion (${state.cfg.distance_unit})`, v ? v.odometer : "");
+        if (odo === null) return;
+        const cost = prompt("Cost (optional)", "0");
+        await send("POST", `reminders/${id}/complete`, {odometer: odo === "" ? null : Number(odo), cost: Number(cost) || 0});
+        route();
+      }
+      if (b.dataset.act === "pay") {
+        const amt = prompt(`Amount paid for "${row.name}"`, row.amount);
+        if (amt === null) return;
+        await send("POST", `recurring_costs/${id}/pay`, {amount: amt === "" ? null : Number(amt)});
+        route();
+      }
+    } catch (err) { alert(err.message); }
+  };
+}
+
+function showData() {
+  $("#main").innerHTML = `<h2>Data &amp; backup</h2><div class="card">
+    <p><a href="/api/export/csv">Download CSV export (zip)</a><br><a href="/api/export/json">Download JSON export</a><br><a href="/api/backup">Download database backup (.db)</a></p>
+    <p class="muted">The database backup does not include uploaded manuals or vehicle photos. Back up the whole data folder to keep everything.</p></div>`;
+}
+
+const PAGES = [["dashboard", "Dashboard"], ...Object.entries(RES).map(([k, v]) => [k, v.label]), ["data", "Data"]];
+
+async function route() {
+  const page = location.hash.slice(1) || "dashboard";
+  $("#nav").innerHTML = PAGES.map(([k, l]) => `<a href="#${k}" class="${k === page ? "on" : ""}">${esc(l)}</a>`).join("");
+  try {
+    await refs();
+    if (page === "dashboard") await showDashboard();
+    else if (page === "data") showData();
+    else if (RES[page]) await showResource(page);
+    else location.hash = "#dashboard";
+  } catch (err) { $("#main").innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+}
+
+window.addEventListener("hashchange", () => { state.edit = null; route(); });
+Promise.all([
+  api("config").then(c => { state.cfg = c; }),
+  api("options").then(o => { state.opts = o; }),
+  api("catalog").then(c => { state.catalog = c; }),
+]).catch(() => {}).finally(route);
+</script>
+</body>
+</html>
