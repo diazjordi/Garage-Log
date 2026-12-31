@@ -8,7 +8,7 @@ projects, and a searchable library of digital manuals. Built to run on a homelab
 ## Features
 
 - **Vehicles:** multiple vehicles with a type dropdown (Car: Sedan, SUV, Truck, Wagon, Coupe;
-  Motorcycle: Street, ADV, Cruiser), free-form attributes, photos as avatars, make/model autocomplete
+  Motorcycle: Street, ADV, Cruiser, Touring), free-form attributes, photos as avatars, make/model autocomplete
 - **Purchase and sale:** purchase price, date and odometer; sold status with sale price and date.
   Sold vehicles move to their own dashboard section and drop out of reminders and notifications
 - **Cost of ownership:** purchase price plus service, fuel, parts and expenses, net of any sale,
@@ -20,11 +20,19 @@ projects, and a searchable library of digital manuals. Built to run on a homelab
   and "Mark paid", which logs an expense and moves the due date forward. Costs can be tied to one vehicle or garage-wide
 - **Expenses:** one-off costs such as tolls, tickets, detailing and accessories
 - **Key dates:** warranty end, inspection, registration and insurance expiries
-- **Parts and projects:** planned (future) and purchased parts, vendor links, dates, grouped by
-  intended use (Suspension, Electrical, Interior and more) with totals
+- **Parts and projects:** planned (future) and purchased parts with vendor links and dates, grouped by
+  intended use (Suspension, Electrical, Interior and more) with totals. You enter a total cost and a
+  quantity, and the unit cost is worked out for you
+- **Tools and supplies:** a shop inventory for tools, equipment and consumables (crimpers, connectors,
+  jack stands). Record which vehicle a purchase was for, where it is stored, and whether it should count
+  toward that vehicle's cost of ownership. By default shared items stay garage-wide
 - **Manuals:** upload PDFs, EPUBs or images and read them in the browser. PDFs and text files are
-  indexed page by page, so you can search inside all your manuals and jump to the page
-- **Dashboard and data:** per-vehicle cards, an attention list, CSV/JSON export, database backup
+  indexed page by page, so you can search inside all your manuals, jump to the page, and clear the results
+- **Inspiration:** a photo gallery for cool cars you want to remember. Upload one or many photos with titles,
+  notes and a source link, browse them full screen, and filter or sort. The data model leaves room for video links later
+- **Lists:** every table sorts by clicking a column header, has a quick text filter, and uses the full browser width;
+  drop-down options are alphabetized
+- **Dashboard and data:** large one-per-row vehicle tiles with photos, an attention list, CSV/JSON export, database backup
 - **Notifications:** optional ntfy push for overdue and due-soon reminders, payments and key dates
 
 ## Quick start
@@ -70,6 +78,7 @@ The database upgrades itself on startup; upgrades only go forward, so keep the b
 | `DISTANCE_UNIT` / `VOLUME_UNIT` | `mi` / `gal` | Display labels only |
 | `CURRENCY_SYMBOL` | `$` | Display label only |
 | `MAX_UPLOAD_MB` | `500` | Largest manual upload accepted |
+| `INSPIRATION_MAX_MB` | `25` | Largest inspiration photo accepted |
 | `NTFY_URL` | unset | Topic URL to POST notifications to |
 | `NOTIFY_INTERVAL_HOURS` | `24` | How often to check and notify |
 
@@ -111,12 +120,12 @@ cost of ownership, dashboard, export), `app/manuals.py` (text extraction and sea
 
 ## Backups
 
-Copy the whole data folder, or download `/api/backup` for the database alone. Manuals (`data/manuals`)
-and photos (`data/photos`) are files and are not part of the database backup.
+Copy the whole data folder, or download `/api/backup` for the database alone. Manuals (`data/manuals`),
+vehicle photos (`data/photos`) and inspiration photos (`data/inspiration`) are files and are not part of the database backup.
 
 ## Roadmap
 
-AI features (ask your manuals, receipt entry), a stock-image lookup for vehicles, user accounts,
+AI features (ask your manuals, receipt entry), video links and videos in Inspiration, a stock-image lookup for vehicles, user accounts,
 recall lookup by VIN, OCR for scanned manuals, installable offline PWA.
 
 ## License

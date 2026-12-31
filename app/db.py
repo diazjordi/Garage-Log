@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS parts (
     category TEXT,
     status TEXT NOT NULL DEFAULT 'planned',
     quantity INTEGER NOT NULL DEFAULT 1,
-    cost REAL NOT NULL DEFAULT 0,
+    total_cost REAL NOT NULL DEFAULT 0,
     vendor TEXT,
     purchase_date TEXT,
     expected_date TEXT,
@@ -112,6 +112,31 @@ CREATE TABLE IF NOT EXISTS key_dates (
     date TEXT NOT NULL,
     notes TEXT
 );
+CREATE TABLE IF NOT EXISTS supplies (
+    id INTEGER PRIMARY KEY,
+    vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'Tool',
+    category TEXT,
+    quantity INTEGER NOT NULL DEFAULT 1,
+    total_cost REAL NOT NULL DEFAULT 0,
+    purchase_date TEXT,
+    vendor TEXT,
+    supplier_url TEXT,
+    location TEXT,
+    count_toward_vehicle INTEGER NOT NULL DEFAULT 0,
+    notes TEXT
+);
+CREATE TABLE IF NOT EXISTS inspiration (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'photo',
+    title TEXT NOT NULL,
+    notes TEXT,
+    source_url TEXT,
+    filename TEXT,
+    stored_name TEXT,
+    added_on TEXT
+);
 """
 
 # Whitelist of client-writable columns per table (also the set of valid table names).
@@ -122,13 +147,16 @@ COLUMNS = {
     "fuel_entries": ["vehicle_id", "date", "odometer", "volume", "cost", "full_tank"],
     "reminders": ["vehicle_id", "task", "interval_distance", "interval_days", "last_done_date", "last_done_odometer"],
     "projects": ["vehicle_id", "name", "status", "notes"],
-    "parts": ["project_id", "vehicle_id", "name", "part_number", "category", "status", "quantity", "cost",
+    "parts": ["project_id", "vehicle_id", "name", "part_number", "category", "status", "quantity", "total_cost",
               "vendor", "purchase_date", "expected_date", "supplier_url"],
     "manuals": ["vehicle_id", "title", "category", "filename", "stored_name"],
     "recurring_costs": ["vehicle_id", "name", "category", "amount", "frequency", "interval_months",
                         "next_due_date", "end_date", "notes"],
     "expenses": ["vehicle_id", "date", "category", "description", "amount", "notes", "recurring_id"],
     "key_dates": ["vehicle_id", "kind", "title", "date", "notes"],
+    "supplies": ["vehicle_id", "name", "kind", "category", "quantity", "total_cost", "purchase_date", "vendor",
+                 "supplier_url", "location", "count_toward_vehicle", "notes"],
+    "inspiration": ["kind", "title", "notes", "source_url", "filename", "stored_name", "added_on"],
 }
 ORDER = {
     "service_entries": "date DESC, id DESC",
@@ -136,6 +164,8 @@ ORDER = {
     "expenses": "date DESC, id DESC",
     "key_dates": "date, id",
     "recurring_costs": "next_due_date IS NULL, next_due_date, id",
+    "supplies": "purchase_date DESC, id DESC",
+    "inspiration": "id DESC",
 }
 ODOMETER_TABLES = {"service_entries", "fuel_entries"}
 
@@ -151,7 +181,7 @@ NEW_COLUMNS = {
 # Allowed values (single source of truth, also served to the UI).
 VEHICLE_TYPES = {
     "car": ["Sedan", "SUV", "Truck", "Wagon", "Coupe"],
-    "motorcycle": ["Street", "ADV", "Cruiser"],
+    "motorcycle": ["Street", "ADV", "Cruiser", "Touring"],
 }
 VEHICLE_STATUSES = ["active", "sold"]
 PART_STATUSES = ["planned", "ordered", "on_hand", "installed"]  # planned = future expected purchase
@@ -163,11 +193,13 @@ EXPENSE_CATEGORIES = ["Insurance", "Registration", "Inspection & Emissions", "Lo
                       "Cleaning & Detailing", "Accessories", "Other"]
 FREQUENCIES = ["weekly", "monthly", "quarterly", "semiannual", "annual", "custom"]
 KEY_DATE_KINDS = ["Warranty", "Inspection", "Registration", "Insurance", "Other"]
+SUPPLY_KINDS = ["Tool", "Equipment", "Consumable"]
+INSPIRATION_KINDS = ["photo"]   # room to grow: "video_link", "video"
 
 DATE_FIELDS = {
     "vehicles": ["purchase_date", "sale_date"], "service_entries": ["date"], "fuel_entries": ["date"],
     "reminders": ["last_done_date"], "parts": ["purchase_date", "expected_date"], "expenses": ["date"],
-    "recurring_costs": ["next_due_date", "end_date"], "key_dates": ["date"],
+    "recurring_costs": ["next_due_date", "end_date"], "key_dates": ["date"], "supplies": ["purchase_date"], "inspiration": ["added_on"],
 }
 _ISO = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _READY = set()
@@ -184,13 +216,39 @@ def _validate_vehicle(row, creating):
         raise ValueError(f"invalid vehicle status: {row['status']!r}")
 
 
+def _check_quantity(row):
+    q = row.get("quantity")
+    if "quantity" in row and (not isinstance(q, int) or isinstance(q, bool) or q < 1):
+        raise ValueError("quantity must be a whole number, 1 or more")
+
+
+def _check_url(row, key="supplier_url"):
+    if row.get(key) and not re.match(r"^https?://", row[key], re.I):
+        raise ValueError(f"{key} must start with http:// or https://")
+
+
+def _validate_inspiration(row, creating):
+    if "kind" in row and row["kind"] not in INSPIRATION_KINDS:
+        raise ValueError(f"invalid kind: {row['kind']!r}")
+    _check_url(row, "source_url")
+
+
+def _validate_supply(row, creating):
+    if "kind" in row and row["kind"] not in SUPPLY_KINDS:
+        raise ValueError(f"invalid kind: {row['kind']!r}")
+    if row.get("category") is not None and row["category"] not in PART_CATEGORIES:
+        raise ValueError(f"invalid category: {row['category']!r}")
+    _check_quantity(row)
+    _check_url(row)
+
+
 def _validate_part(row, creating):
+    _check_quantity(row)
     if "status" in row and row["status"] not in PART_STATUSES:
         raise ValueError(f"invalid part status: {row['status']!r}")
     if row.get("category") is not None and row["category"] not in PART_CATEGORIES:
         raise ValueError(f"invalid part category: {row['category']!r}")
-    if row.get("supplier_url") and not re.match(r"^https?://", row["supplier_url"], re.I):
-        raise ValueError("supplier_url must start with http:// or https://")
+    _check_url(row)
 
 
 def _validate_expense(row, creating):
@@ -215,7 +273,8 @@ def _validate_key_date(row, creating):
 
 
 _VALIDATORS = {"vehicles": _validate_vehicle, "parts": _validate_part, "expenses": _validate_expense,
-               "recurring_costs": _validate_recurring, "key_dates": _validate_key_date}
+               "recurring_costs": _validate_recurring, "key_dates": _validate_key_date,
+               "supplies": _validate_supply, "inspiration": _validate_inspiration}
 
 
 def _validate(table, row, creating):
@@ -241,6 +300,11 @@ def _columns(conn, table):
 def _migrate(conn):
     """Upgrade databases created by earlier versions."""
     had_subtype = "subtype" in _columns(conn, "vehicles")
+    part_cols = _columns(conn, "parts")
+    if "total_cost" not in part_cols:   # earlier versions stored a per-unit cost
+        conn.execute("ALTER TABLE parts ADD COLUMN total_cost REAL NOT NULL DEFAULT 0")
+        if "cost" in part_cols:
+            conn.execute("UPDATE parts SET total_cost = cost * quantity")
     for table, cols in NEW_COLUMNS.items():
         have = _columns(conn, table)
         for col, decl in cols.items():

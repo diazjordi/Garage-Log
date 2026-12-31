@@ -57,8 +57,10 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/config").json()["distance_unit"], "mi")
         o = self.client.get("/api/options").json()
         self.assertIn("Suspension", o["part_categories"])
+        self.assertEqual(o["vehicle_types"]["motorcycle"], ["Street", "ADV", "Cruiser", "Touring"])
         self.assertIn("Insurance", o["expense_categories"])
         self.assertEqual(o["vehicle_statuses"], ["active", "sold"])
+        self.assertEqual(o["supply_kinds"], ["Tool", "Equipment", "Consumable"])
         self.assertIn("Toyota", self.client.get("/api/catalog").json()["car"])
         page = self.client.get("/")
         self.assertEqual(page.status_code, 200)
@@ -117,6 +119,20 @@ class ApiTests(unittest.TestCase):
         d = self.client.get("/api/dashboard").json()
         self.assertEqual(d["garage"]["annual_recurring"], 1200)
         self.assertEqual(d["vehicles"][0]["ownership"]["running"], 310)
+
+    def test_parts_total_cost_and_supplies(self):
+        p = self.post("parts", name="Spark plugs", quantity=4, total_cost=100)
+        self.assertEqual((p.status_code, p.json()["total_cost"]), (201, 100))
+        self.assertEqual(self.post("parts", name="x", quantity=0).status_code, 422)
+        s = self.post("supplies", name="Heat-shrink connectors", kind="Consumable", category="Electrical",
+                      quantity=100, total_cost=25, vehicle_id=self.vid, count_toward_vehicle=1, location="Drawer 3")
+        self.assertEqual(s.status_code, 201, s.text)
+        self.assertEqual(self.post("supplies", name="x", kind="Gadget").status_code, 422)
+        self.assertEqual(len(self.client.get(f"/api/supplies?vehicle_id={self.vid}").json()), 1)
+        dash = self.client.get("/api/dashboard").json()
+        self.assertEqual(dash["garage"]["supplies_total"], 25)
+        self.assertEqual(dash["vehicles"][0]["ownership"]["running"], 25)
+        self.assertEqual(self.client.delete(f"/api/supplies/{s.json()['id']}").status_code, 204)
 
     def test_key_dates_and_dashboard_upcoming(self):
         self.post("key_dates", vehicle_id=self.vid, kind="Warranty", title="Factory", date="2020-01-01")
@@ -191,6 +207,39 @@ class ApiTests(unittest.TestCase):
         up("p.png", PNG)
         self.client.delete(f"/api/vehicles/{self.vid}")
         self.assertEqual(list((Path(self.tmp.name) / "photos").iterdir()), [])  # deleted with the vehicle
+
+    def test_inspiration_upload_view_edit_delete(self):
+        up = lambda name, data=PNG, **form: self.client.post("/api/inspiration/upload", data=form,
+                                                              files={"file": (name, data, "image/png")})
+        r = up("Mazda RX-7 FD.PNG", title="Rotary dream", notes="Pop-ups next", source_url="https://example.com/rx7")
+        self.assertEqual(r.status_code, 201, r.text)
+        item = r.json()
+        self.assertEqual((item["title"], item["kind"], item["added_on"], item["filename"]),
+                         ("Rotary dream", "photo", date.today().isoformat(), "Mazda RX-7 FD.PNG"))
+        self.assertEqual(up("1969 Camaro.jpg", PNG).json()["title"], "1969 Camaro")      # blank title -> file name
+        got = self.client.get(f"/api/inspiration/{item['id']}/file")
+        self.assertEqual((got.status_code, got.content[:4]), (200, b"\x89PNG"))
+        self.assertEqual([i["title"] for i in self.client.get("/api/inspiration").json()], ["1969 Camaro", "Rotary dream"])
+        # only title, notes and the source link are editable; the stored file can't be repointed
+        upd = self.client.put(f"/api/inspiration/{item['id']}", json={"title": "FD3S", "stored_name": "../../x", "kind": "video"}).json()
+        self.assertEqual((upd["title"], upd["kind"]), ("FD3S", "photo"))
+        self.assertNotIn("..", upd["stored_name"])
+        self.assertEqual(self.client.put(f"/api/inspiration/{item['id']}", json={"source_url": "javascript:x"}).status_code, 422)
+        self.assertEqual(self.post("inspiration", title="x").status_code, 405)
+        self.assertEqual(up("notes.txt", b"x").status_code, 415)
+        self.assertEqual(up("bad.png", PNG, source_url="ftp://nope").status_code, 422)
+        files = list((Path(self.tmp.name) / "inspiration").iterdir())
+        self.assertEqual(len(files), 2)                                                    # the rejected upload left nothing behind
+        old = main.MAX_INSPIRATION
+        main.MAX_INSPIRATION = 10
+        try:
+            self.assertEqual(up("big.png", PNG).status_code, 413)
+        finally:
+            main.MAX_INSPIRATION = old
+        self.assertEqual(self.client.delete(f"/api/inspiration/{item['id']}").status_code, 204)
+        self.assertEqual(len(list((Path(self.tmp.name) / "inspiration").iterdir())), 1)
+        self.assertEqual(self.client.get(f"/api/inspiration/{item['id']}/file").status_code, 404)
+        self.assertEqual(len(self.client.get("/api/export/json").json()["inspiration"]), 1)
 
     def test_export_and_backup(self):
         self.post("expenses", vehicle_id=self.vid, date="2026-01-01", description="Toll", amount=3)

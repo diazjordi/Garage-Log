@@ -5,6 +5,7 @@ import os
 import sqlite3
 import tempfile
 import uuid
+from datetime import date
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -20,6 +21,9 @@ ALLOWED_EXT = {".pdf", ".epub", ".png", ".jpg", ".jpeg", ".webp", ".txt"}
 MANUAL_EDITABLE = ("title", "category", "vehicle_id")
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 MAX_PHOTO = 10 * 1024 * 1024
+INSPIRATION_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+MAX_INSPIRATION = int(os.environ.get("INSPIRATION_MAX_MB", "25")) * 1024 * 1024
+INSPIRATION_EDITABLE = ("title", "notes", "source_url")
 
 
 def manual_dir() -> Path:
@@ -28,6 +32,10 @@ def manual_dir() -> Path:
 
 def photo_dir() -> Path:
     return db.DATA_DIR / "photos"
+
+
+def inspiration_dir() -> Path:
+    return db.DATA_DIR / "inspiration"
 
 
 def get_conn():
@@ -94,7 +102,7 @@ def options():
     return {"vehicle_types": db.VEHICLE_TYPES, "vehicle_statuses": db.VEHICLE_STATUSES,
             "part_categories": db.PART_CATEGORIES, "part_statuses": db.PART_STATUSES,
             "expense_categories": db.EXPENSE_CATEGORIES, "frequencies": db.FREQUENCIES,
-            "key_date_kinds": db.KEY_DATE_KINDS}
+            "key_date_kinds": db.KEY_DATE_KINDS, "supply_kinds": db.SUPPLY_KINDS, "inspiration_kinds": db.INSPIRATION_KINDS}
 
 
 @app.get("/api/catalog")
@@ -172,6 +180,39 @@ def delete_photo(vehicle_id: int, conn=Depends(get_conn)):
     if old:
         (photo_dir() / Path(old).name).unlink(missing_ok=True)
     return Response(status_code=204)
+
+
+@app.post("/api/inspiration/upload", status_code=201)
+def upload_inspiration(title: str = Form(""), notes: str = Form(""), source_url: str = Form(""),
+                       file: UploadFile = File(...), conn=Depends(get_conn)):
+    name = Path(file.filename or "").name
+    ext = Path(name).suffix.lower()
+    if ext not in INSPIRATION_EXT:
+        raise HTTPException(415, f"unsupported image type; allowed: {', '.join(sorted(INSPIRATION_EXT))}")
+    data = file.file.read(MAX_INSPIRATION + 1)
+    if len(data) > MAX_INSPIRATION:
+        raise HTTPException(413, f"image is larger than {MAX_INSPIRATION // 1024 // 1024} MB")
+    inspiration_dir().mkdir(parents=True, exist_ok=True)
+    stored = f"{uuid.uuid4().hex}{ext}"
+    dest = inspiration_dir() / stored
+    dest.write_bytes(data)
+    try:
+        return write(db.insert, conn, "inspiration", {
+            "title": title.strip() or Path(name).stem or "Untitled", "notes": notes, "source_url": source_url,
+            "filename": name, "stored_name": stored, "added_on": date.today().isoformat()})
+    except BaseException:
+        dest.unlink(missing_ok=True)   # don't leave an orphan file when the row was rejected
+        raise
+
+
+@app.get("/api/inspiration/{item_id}/file")
+def inspiration_file(item_id: int, conn=Depends(get_conn)):
+    item = db.get(conn, "inspiration", item_id)
+    path = inspiration_dir() / Path(item["stored_name"] or "").name if item else None
+    if not path or not path.is_file():
+        raise HTTPException(404, "image not found")
+    return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                        headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.post("/api/reminders/{reminder_id}/complete")
@@ -289,6 +330,8 @@ def get_row(table: str, row_id: int, conn=Depends(get_conn)):
 def create_row(table: str, body: dict = Body(...), conn=Depends(get_conn)):
     if known(table) == "manuals":
         raise HTTPException(405, "use POST /api/manuals/upload")
+    if table == "inspiration":
+        raise HTTPException(405, "use POST /api/inspiration/upload")
     return write(db.insert, conn, table, body)
 
 
@@ -296,6 +339,8 @@ def create_row(table: str, body: dict = Body(...), conn=Depends(get_conn)):
 def update_row(table: str, row_id: int, body: dict = Body(...), conn=Depends(get_conn)):
     if known(table) == "manuals":  # never let clients repoint stored files
         body = {k: v for k, v in body.items() if k in MANUAL_EDITABLE}
+    if table == "inspiration":
+        body = {k: v for k, v in body.items() if k in INSPIRATION_EDITABLE}
     row = write(db.update, conn, table, row_id, body)
     if not row:
         raise HTTPException(404, "not found")
@@ -307,12 +352,15 @@ def delete_row(table: str, row_id: int, conn=Depends(get_conn)):
     known(table)
     manual = db.get(conn, "manuals", row_id) if table == "manuals" else None
     vehicle = db.get(conn, "vehicles", row_id) if table == "vehicles" else None
+    picture = db.get(conn, "inspiration", row_id) if table == "inspiration" else None
     if not db.delete(conn, table, row_id):
         raise HTTPException(404, "not found")
     if vehicle and vehicle["photo"]:
         (photo_dir() / Path(vehicle["photo"]).name).unlink(missing_ok=True)
     if manual and manual["stored_name"]:
         (manual_dir() / Path(manual["stored_name"]).name).unlink(missing_ok=True)
+    if picture and picture["stored_name"]:
+        (inspiration_dir() / Path(picture["stored_name"]).name).unlink(missing_ok=True)
     return Response(status_code=204)
 
 

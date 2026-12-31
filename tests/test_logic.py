@@ -54,7 +54,7 @@ class DataLayerTests(Base):
         self.assertEqual(db.get(self.conn, "vehicles", self.car["id"])["odometer"], 1500)
 
     def test_vehicle_type_and_status_validation(self):
-        for t, s in [("car", "Sedan"), ("car", "Coupe"), ("motorcycle", "Cruiser")]:
+        for t, s in [("car", "Sedan"), ("car", "Coupe"), ("motorcycle", "Cruiser"), ("motorcycle", "Touring")]:
             self.assertEqual(self.add("vehicles", name="ok", type=t, subtype=s)["subtype"], s)
         for t, s in [("car", "Cruiser"), ("motorcycle", "Sedan"), ("boat", "Sedan"), ("car", None)]:
             with self.assertRaises(ValueError):
@@ -104,6 +104,35 @@ class DataLayerTests(Base):
         with self.assertRaises(sqlite3.IntegrityError):  # unknown vehicle
             self.add("expenses", vehicle_id=999, date="2026-01-01", description="x")
 
+    def test_quantity_validation(self):
+        for bad in (0, -1, 1.5, "2"):
+            with self.assertRaises(ValueError):
+                self.add("parts", name="x", quantity=bad)
+            with self.assertRaises(ValueError):
+                self.add("supplies", name="x", quantity=bad)
+        self.assertEqual(self.add("parts", name="x", quantity=4, total_cost=100)["total_cost"], 100)
+
+    def test_supply_validation_and_defaults(self):
+        s = self.add("supplies", name="Crimp tool")
+        self.assertEqual((s["kind"], s["quantity"], s["total_cost"], s["count_toward_vehicle"]), ("Tool", 1, 0, 0))
+        ok = self.add("supplies", name="Connectors", kind="Consumable", category="Electrical", quantity=100,
+                      total_cost=25, purchase_date="2026-02-01", vehicle_id=self.car["id"], location="Drawer 3",
+                      supplier_url="https://example.com/c", count_toward_vehicle=1)
+        self.assertEqual((ok["category"], ok["location"], ok["count_toward_vehicle"]), ("Electrical", "Drawer 3", 1))
+        for bad in ({"kind": "Gadget"}, {"category": "Snacks"}, {"supplier_url": "javascript:x"},
+                    {"purchase_date": "soon"}):
+            with self.assertRaises(ValueError):
+                self.add("supplies", name="bad", **bad)
+        db.delete(self.conn, "vehicles", self.car["id"])      # supplies outlive the vehicle they were bought for
+        self.assertIsNone(db.get(self.conn, "supplies", ok["id"])["vehicle_id"])
+
+    def test_inspiration_validation(self):
+        i = self.add("inspiration", title="Pagani", source_url="https://example.com/p")
+        self.assertEqual(i["kind"], "photo")
+        for bad in ({"kind": "audio"}, {"source_url": "javascript:x"}, {"added_on": "yesterday"}):
+            with self.assertRaises(ValueError):
+                self.add("inspiration", title="x", **bad)
+
     def test_key_date_validation(self):
         self.add("key_dates", vehicle_id=self.car["id"], kind="Warranty", title="Powertrain", date="2030-01-01")
         with self.assertRaises(ValueError):
@@ -149,7 +178,7 @@ class MigrationTests(Base):
             """CREATE TABLE parts (id INTEGER PRIMARY KEY, project_id INTEGER, vehicle_id INTEGER,
                name TEXT NOT NULL, part_number TEXT, status TEXT NOT NULL DEFAULT 'wishlist',
                quantity INTEGER NOT NULL DEFAULT 1, cost REAL NOT NULL DEFAULT 0, supplier_url TEXT)""",
-            "INSERT INTO parts (name, status) VALUES ('Filter', 'wishlist')",
+            "INSERT INTO parts (name, status, quantity, cost) VALUES ('Filter', 'wishlist', 3, 10)",
             """CREATE TABLE manuals (id INTEGER PRIMARY KEY, vehicle_id INTEGER, title TEXT NOT NULL,
                category TEXT, filename TEXT, stored_name TEXT)""",
             "INSERT INTO manuals (title) VALUES ('Old manual')")
@@ -163,7 +192,20 @@ class MigrationTests(Base):
         self.assertIn("purchase_price", vehicles["Scooter"])
         self.assertEqual(part["status"], "planned")
         self.assertIn("vendor", part)
+        self.assertEqual(part["total_cost"], 30)      # 3 units at 10 each became a 30 total
         self.assertIsNone(manual["text_status"])
+
+    def test_total_cost_migration_runs_only_once(self):
+        old = self.make_old("old_parts.db",
+            "CREATE TABLE parts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'planned', "
+            "quantity INTEGER NOT NULL DEFAULT 1, cost REAL NOT NULL DEFAULT 0)",
+            "INSERT INTO parts (name, quantity, cost) VALUES ('Plug', 4, 5)")
+        for _ in range(2):
+            db._READY.discard(str(old))
+            conn = db.connect(old)
+            total = db.list_rows(conn, "parts")[0]["total_cost"]
+            conn.close()
+            self.assertEqual(total, 20)
 
     def test_reconnecting_is_idempotent(self):
         path = Path(self.tmp.name) / "t.db"
@@ -278,8 +320,8 @@ class DashboardTests(Base):
         self.add("service_entries", vehicle_id=v, date="2026-05-20", task="Oil", cost=50)
         self.add("fuel_entries", vehicle_id=v, date="2026-05-21", volume=10, cost=40)
         self.add("expenses", vehicle_id=v, date="2026-05-22", description="Wash", amount=10)
-        self.add("parts", vehicle_id=v, name="A", status="installed", cost=10, quantity=2)
-        self.add("parts", vehicle_id=v, name="B", cost=5)
+        self.add("parts", vehicle_id=v, name="A", status="installed", total_cost=20, quantity=2)
+        self.add("parts", vehicle_id=v, name="B", total_cost=5)
         self.add("recurring_costs", vehicle_id=v, name="Insurance", amount=100, frequency="monthly")
         self.add("recurring_costs", name="Garage", amount=600, frequency="annual")
         self.add("recurring_costs", vehicle_id=v, name="Old loan", amount=999, frequency="monthly",
@@ -296,6 +338,16 @@ class DashboardTests(Base):
         self.assertEqual(o["distance"], 10000)
         self.assertAlmostEqual(o["cost_per_distance"], 2.012)
         self.assertAlmostEqual(o["running_per_distance"], 0.012)
+
+    def test_supplies_count_toward_vehicle_only_when_flagged(self):
+        v = self.car["id"]
+        self.add("supplies", name="Crimper", vehicle_id=v, total_cost=45)                           # shared, garage-wide
+        self.add("supplies", name="Connectors", vehicle_id=v, total_cost=25, count_toward_vehicle=1)
+        self.add("supplies", name="Jack stands", total_cost=100)
+        d = logic.dashboard(self.conn, date(2026, 6, 1))
+        truck = next(c for c in d["vehicles"] if c["vehicle"]["id"] == v)
+        self.assertEqual(truck["ownership"]["running"], 25)
+        self.assertEqual(d["garage"]["supplies_total"], 170)
 
     def test_ownership_net_of_sale_and_missing_data(self):
         v = db.update(self.conn, "vehicles", self.car["id"], {

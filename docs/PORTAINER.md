@@ -44,8 +44,14 @@ Open `http://<server>:8000` (change the port with `HTTP_PORT`).
 
 ## Backing up the named volume
 
-    docker run --rm -v garagelog-data:/data -v "$PWD:/backup" alpine \
+Compose and Portainer prefix volume names with the stack name (for example `garagelog_garagelog-data`).
+Read the real name from the running container, then back it up (stop the container first for a consistent copy):
+
+    VOL=$(docker inspect garagelog --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')
+    docker stop garagelog
+    docker run --rm -v "$VOL":/data:ro -v "$PWD:/backup" alpine \
       tar czf /backup/garagelog-data-$(date +%F).tgz -C /data .
+    docker start garagelog
 
 The in-app **Data** page also downloads a database-only backup. To use a host folder instead of a
 named volume, replace the volume line in the stack with an absolute path that already exists on the

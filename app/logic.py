@@ -185,10 +185,11 @@ def due_messages(conn, today=None):
 
 # ---------------------------------------------------------------- dashboard and cost of ownership
 
-def ownership_costs(v, service, fuel, parts, expenses):
+def ownership_costs(v, service, fuel, parts, expenses, supplies=()):
     """Purchase price plus running costs, net of any sale, with cost per distance when the odometer is known."""
     running = (sum(s["cost"] for s in service) + sum(f["cost"] for f in fuel) + sum(e["amount"] for e in expenses)
-               + sum(p["cost"] * p["quantity"] for p in parts if p["status"] in BOUGHT))
+               + sum(p["total_cost"] for p in parts if p["status"] in BOUGHT)
+               + sum(s["total_cost"] for s in supplies))
     price = v["purchase_price"] or 0
     total = price + running
     net = total - (v["sale_price"] or 0) if v["status"] == "sold" else total
@@ -205,12 +206,15 @@ def dashboard(conn, today=None):
     today = today or date.today()
     since = (today - timedelta(days=365)).isoformat()
     recurring = recurring_with_status(conn, None, today)
+    supplies_all = db.list_rows(conn, "supplies")
     cards = []
     for v in db.list_rows(conn, "vehicles"):
         service = db.list_rows(conn, "service_entries", v["id"])
         fuel = db.list_rows(conn, "fuel_entries", v["id"])
         parts = db.list_rows(conn, "parts", v["id"])
         expenses = db.list_rows(conn, "expenses", v["id"])
+        # tools and supplies only count toward a vehicle when flagged; otherwise they are garage-wide
+        counted = [s for s in supplies_all if s["vehicle_id"] == v["id"] and s["count_toward_vehicle"]]
         rems = reminders_with_status(conn, v["id"], today) if v["status"] == "active" else []
         econ = fuel_economy(fuel)
         dist, vol = sum(e["distance"] for e in econ), sum(e["volume"] for e in econ)
@@ -222,17 +226,18 @@ def dashboard(conn, today=None):
             "service_12m": sum(s["cost"] for s in service if s["date"] >= since),
             "fuel_12m": sum(f["cost"] for f in fuel if f["date"] >= since),
             "expenses_12m": sum(e["amount"] for e in expenses if e["date"] >= since),
-            "parts_spend": sum(p["cost"] * p["quantity"] for p in parts if p["status"] in BOUGHT),
-            "parts_planned": sum(p["cost"] * p["quantity"] for p in parts if p["status"] == "planned"),
+            "parts_spend": sum(p["total_cost"] for p in parts if p["status"] in BOUGHT),
+            "parts_planned": sum(p["total_cost"] for p in parts if p["status"] == "planned"),
             "annual_recurring": sum(r["annual_cost"] for r in recurring
                                     if r["vehicle_id"] == v["id"] and r["status"] != "ended"),
             "avg_economy": dist / vol if vol else None,
             "last_service": service[0]["date"] if service else None,
-            "ownership": ownership_costs(v, service, fuel, parts, expenses),
+            "ownership": ownership_costs(v, service, fuel, parts, expenses, counted),
         })
     yearly = sum(r["annual_cost"] for r in recurring if r["status"] != "ended")
     return {"vehicles": cards, "upcoming": upcoming(conn, today),
-            "garage": {"annual_recurring": yearly, "monthly_recurring": yearly / 12}}
+            "garage": {"annual_recurring": yearly, "monthly_recurring": yearly / 12,
+                       "supplies_total": sum(s["total_cost"] for s in supplies_all)}}
 
 
 # ---------------------------------------------------------------- export and backup
